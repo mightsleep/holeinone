@@ -1,0 +1,50 @@
+[package]
+name = "holeinone"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "O(1) offset sub-allocator for GPU heaps and arenas: sizes binned as small floats (16 classes per power of two), a two-level bitmap, neighbour links for coalescing. Fork of offset-allocator with the round-down bin fix. no_std."
+# MIT only: derived from offset-allocator (MIT, Sebastian Aaltonen and
+# Patrick Walton), whose notice LICENSE keeps.
+license = "MIT"
+authors = ["Michal <acannix@proton.me>"]
+repository = "https://github.com/mightsleep/holeinone"
+readme = "README.md"
+keywords = ["allocator", "gpu", "suballocator", "offset", "no-std"]
+categories = ["memory-management", "no-std", "rendering::graphics-api"]
+exclude = ["/.github", "/nix", "/flake.*", "/.gitignore"]
+
+[dependencies]
+hakmem = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+proptest = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+# The upstream port this crate forks from, as the baseline in benches/.
+offset-allocator = "0.2"
+
+[[bench]]
+name = "compare"
+harness = false
+
+[[bench]]
+name = "gpu_workloads"
+harness = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+# Nursery lints that would reshape the bin search for no gain:
+# redundant_pub_crate fights unreachable_pub, useless_let_if_seq wants the
+# two-exit bitmap search in first_nonempty_bin_from rewritten as one
+# expression.
+redundant_pub_crate = "allow"
+useless_let_if_seq = "allow"
