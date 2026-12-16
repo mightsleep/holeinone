@@ -1,5 +1,7 @@
 # holeinone
 
+[crates.io](https://crates.io/crates/holeinone) · [docs.rs](https://docs.rs/holeinone) · [CI](https://github.com/mightsleep/holeinone/actions)
+
 An O(1) offset sub-allocator. It hands out offsets into a range you own,
 a GPU buffer, a `VkDeviceMemory` block, an `ID3D12Heap`, an arena, and
 never touches the memory itself. `#![no_std]`, needs `alloc`, zero
@@ -18,11 +20,9 @@ heap.free(vertices);
 heap.free(uniforms);
 ```
 
-Not on crates.io yet:
-
 ```toml
 [dependencies]
-holeinone = { git = "https://github.com/mightsleep/holeinone" }
+holeinone = "0.1"
 ```
 
 Rust 1.89 or newer.
