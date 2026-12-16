@@ -7,15 +7,12 @@ description = "O(1) offset sub-allocator for GPU heaps and arenas: sizes binned 
 # MIT only: derived from offset-allocator (MIT, Sebastian Aaltonen and
 # Patrick Walton), whose notice LICENSE keeps.
 license = "MIT"
-authors = ["Michal <acannix@proton.me>"]
+authors = ["mightsleep <acannix@proton.me>"]
 repository = "https://github.com/mightsleep/holeinone"
 readme = "README.md"
 keywords = ["allocator", "gpu", "suballocator", "offset", "no-std"]
 categories = ["memory-management", "no-std", "rendering::graphics-api"]
-exclude = ["/.github", "/nix", "/flake.*", "/.gitignore"]
-
-[dependencies]
-hakmem = { version = "0.2", default-features = false }
+exclude = ["/.github", "/nix", "/flake.*", "/deny.toml", "/.gitignore"]
 
 [dev-dependencies]
 proptest = "1"
@@ -42,9 +39,5 @@ nursery = { level = "warn", priority = -1 }
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 module_name_repetitions = "allow"
-# Nursery lints that would reshape the bin search for no gain:
-# redundant_pub_crate fights unreachable_pub, useless_let_if_seq wants the
-# two-exit bitmap search in first_nonempty_bin_from rewritten as one
-# expression.
+# redundant_pub_crate fights unreachable_pub.
 redundant_pub_crate = "allow"
-useless_let_if_seq = "allow"

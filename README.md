@@ -2,7 +2,8 @@
 
 An O(1) offset sub-allocator. It hands out offsets into a range you own,
 a GPU buffer, a `VkDeviceMemory` block, an `ID3D12Heap`, an arena, and
-never touches the memory itself. `#![no_std]`, needs `alloc`.
+never touches the memory itself. `#![no_std]`, needs `alloc`, zero
+dependencies.
 
 ```rust
 use holeinone::Allocator;
@@ -77,12 +78,15 @@ Under churn at 90 % occupancy, allocations failed (`examples/rd_first_churn.rs`)
 The second row is past what any placement survives: an exact best-fit
 over a tree of free ranges fails 18.7 % of the same requests.
 
-**Cutting in place.** When what is left of a block after an allocation
-stays in the block's size class, the free node keeps it where it is,
-its offset moved up, and only the allocation gets a new node. Carving
-up a large block then touches no list and no bitmap: allocation alone
-is faster than offset-allocator's although holeinone does more per
-operation elsewhere.
+**Cutting and coalescing in place.** When what is left of a block after
+an allocation stays in the block's size class, the free node keeps it
+where it is, its offset moved up, and only the allocation gets a new
+node. Symmetrically, when a freed block merges with a single free
+neighbour that stays in its class, the neighbour absorbs it in place.
+Carving up and freeing back into a large block touches no list and no
+bitmap: allocation and LIFO/FIFO/per-frame frees are roughly twice as
+fast as offset-allocator's although holeinone does more per operation
+elsewhere.
 
 **Free reuses the node.** When a freed block merges with a free
 neighbour, its node becomes the node of the merged block instead of
@@ -171,26 +175,26 @@ implementation keeps one allocator across iterations and resets it
 untimed, as a program would; a fresh allocator per iteration would
 also time when each one first touches its node memory.
 
-Criterion medians on a laptop, 2026-10-11, median of three runs (they
-agree within 1 %). The ratio is holeinone's time over
-offset-allocator's: below 1 is faster.
+Criterion medians on a laptop, 2026-12-16. The ratio is holeinone's time
+over offset-allocator's: below 1 is faster.
 
 | workload | holeinone | offset-allocator | ratio |
 |---|---|---|---|
-| allocate and free 2000, random order | 35.5 µs | 44.3 µs | 0.80 |
-| allocate and free 2000, LIFO | 29.5 µs | 44.0 µs | 0.67 |
-| per-frame transients, 10 frames × 200 | 28.3 µs | 45.4 µs | 0.62 |
-| 8 long-lived assets, 10 frames of transients | 11.6 µs | 18.9 µs | 0.61 |
-| ring of 3 frame uniform blocks, 16 Ki entities | 0.50 µs | 0.68 µs | 0.74 |
-| 500 allocations, free half, 100 larger | 5.8 µs | 7.6 µs | 0.76 |
-| allocate only, 5000 × 64 B to 64 KiB | 32.4 µs | 36.4 µs | 0.89 |
-| the same into a full 16 MiB heap (90 % fail) | 14.9 µs | 11.3 µs | 1.32 |
-| aligned to 64, 256 or 4096, mixed, with frees | 7.8 µs | 6.9 µs | 1.14 |
-| aligned to 4096, 500 × 64 B to 1 KiB | 12.0 µs | 4.0 µs | 3.0 |
+| allocate and free 2000, random order | 36.7 µs | 44.3 µs | 0.83 |
+| allocate and free 2000, LIFO | 22.8 µs | 43.9 µs | 0.52 |
+| allocate and free 2000, FIFO | 23.7 µs | 44.2 µs | 0.54 |
+| per-frame transients, 10 frames × 200 | 22.4 µs | 45.3 µs | 0.49 |
+| 8 long-lived assets, 10 frames of transients | 9.2 µs | 18.8 µs | 0.49 |
+| ring of 3 frame uniform blocks, 16 Ki entities | 0.52 µs | 0.69 µs | 0.75 |
+| 500 allocations, free half, 100 larger | 5.6 µs | 7.8 µs | 0.71 |
+| allocate only, 5000 × 64 B to 64 KiB | 30.6 µs | 36.7 µs | 0.83 |
+| the same into a full 16 MiB heap (90 % fail) | 14.6 µs | 11.5 µs | 1.27 |
+| aligned to 64, 256 or 4096, mixed, with frees | 7.1 µs | 6.9 µs | 1.02 |
+| aligned to 4096, 500 × 64 B to 1 KiB | 8.8 µs | 4.0 µs | 2.18 |
 
 The per-frame transients freed three frames later through `free_after`
 and `retire`, as a renderer with frames in flight frees them, take
-33.2 µs; offset-allocator has no equivalent.
+26.0 µs; offset-allocator has no equivalent.
 
 Most of the allocation speed comes from cutting in place: when what is
 left of a block after an allocation stays in the block's size class,

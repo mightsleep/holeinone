@@ -5,9 +5,14 @@ use super::{AllocError, Allocator};
 
 #[test]
 fn empty_allocator_has_full_storage_free() {
-    let a = Allocator::new(4096);
+    let mut a = Allocator::new(4096);
+    assert!(a.is_empty());
     assert_eq!(a.stats().free, 4096);
     assert_eq!(a.stats().allocations, 0);
+    let x = a.allocate(64).unwrap();
+    assert!(!a.is_empty());
+    a.free(x);
+    assert!(a.is_empty());
 }
 
 #[test]

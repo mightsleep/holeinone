@@ -83,8 +83,6 @@ use core::fmt;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use hakmem::{Bits, Word};
-
 mod small_float;
 
 // =============================================================================
@@ -261,7 +259,8 @@ pub struct Builder {
 
 impl Builder {
     /// The unit of every offset and size, a power of two. Default: the
-    /// smallest that covers the capacity, see the crate docs.
+    /// smallest that covers the capacity, see the crate docs. Capacity
+    /// is rounded down to a multiple of the quantum.
     pub const fn quantum(mut self, bytes: u64) -> Self {
         self.quantum = Some(bytes);
         self
@@ -651,7 +650,7 @@ impl Allocator {
                 if u64::from(padding) + u64::from(size) <= u64::from(node.data_size()) {
                     // The rest stays in this bin: cut in place.
                     let rest = node.data_size() - padding - size;
-                    if rest > 0 && small_float::uint_to_float_round_down(rest) == bin {
+                    if rest >= small_float::float_to_uint(bin) {
                         return Ok(self.carve_in_place(node_idx, start + padding, size));
                     }
                     // The head comes off without recomputing its bin.
@@ -744,16 +743,59 @@ impl Allocator {
     /// Free the used block `node_index`, merging it with free neighbours.
     fn free_node(&mut self, node_index: NonZeroU32) {
         let ni = node_index.get() as usize;
-        debug_assert!(self.nodes[ni].is_used());
+        let node = self.nodes[ni];
+        debug_assert!(node.is_used());
 
-        let mut offset = self.nodes[ni].data_offset;
-        let mut size = self.nodes[ni].data_size();
+        let mut offset = node.data_offset;
+        let mut size = node.data_size();
+        let prev_free = node
+            .neighbor_prev
+            .filter(|&p| !self.nodes[p.get() as usize].is_used());
+        let next_free = node
+            .neighbor_next
+            .filter(|&n| !self.nodes[n.get() as usize].is_used());
+
+        // Coalesce in place when a single free neighbour absorbs us and
+        // stays in its own size class: no bin list or bitmap write.
+        match (prev_free, next_free) {
+            (None, Some(next_idx)) => {
+                let nxi = next_idx.get() as usize;
+                let merged = self.nodes[nxi].data_size() + size;
+                if small_float::same_bin(self.nodes[nxi].data_size(), merged) {
+                    self.nodes[nxi].data_offset = offset;
+                    self.nodes[nxi].set_size(merged);
+                    self.nodes[nxi].neighbor_prev = node.neighbor_prev;
+                    if let Some(p) = node.neighbor_prev {
+                        self.nodes[p.get() as usize].neighbor_next = Some(next_idx);
+                    }
+                    self.free_storage += size;
+                    self.live_allocs -= 1;
+                    self.return_node(node_index);
+                    return;
+                }
+            }
+            (Some(prev_idx), None) => {
+                let pi = prev_idx.get() as usize;
+                let merged = self.nodes[pi].data_size() + size;
+                if small_float::same_bin(self.nodes[pi].data_size(), merged) {
+                    self.nodes[pi].set_size(merged);
+                    self.nodes[pi].neighbor_next = node.neighbor_next;
+                    match node.neighbor_next {
+                        Some(n) => self.nodes[n.get() as usize].neighbor_prev = Some(prev_idx),
+                        None => self.tail = prev_idx,
+                    }
+                    self.free_storage += size;
+                    self.live_allocs -= 1;
+                    self.return_node(node_index);
+                    return;
+                }
+            }
+            _ => {}
+        }
 
         // Merge with prev neighbour if free. `remove_node_from_bin`
         // returns the absorbed slot to the free-node pool.
-        if let Some(prev_idx) = self.nodes[ni].neighbor_prev
-            && !self.nodes[prev_idx.get() as usize].is_used()
-        {
+        if let Some(prev_idx) = prev_free {
             let prev = self.nodes[prev_idx.get() as usize];
             offset = prev.data_offset;
             size += prev.data_size();
@@ -766,9 +808,7 @@ impl Allocator {
         }
 
         // Merge with next neighbour if free.
-        if let Some(next_idx) = self.nodes[ni].neighbor_next
-            && !self.nodes[next_idx.get() as usize].is_used()
-        {
+        if let Some(next_idx) = next_free {
             let next = self.nodes[next_idx.get() as usize];
             size += next.data_size();
             self.remove_node_from_bin(next_idx);
@@ -844,20 +884,18 @@ impl Allocator {
         let top_bin = start_bin >> TOP_BINS_INDEX_SHIFT;
         let leaf_bin = start_bin & LEAF_BINS_INDEX_MASK;
 
-        let mut top = top_bin;
-        let leaf;
-
-        if (self.used_bins_top & (1 << top)) != 0
-            && let Some(l) =
-                find_lowest_bit_set_after(u32::from(self.used_bins[top as usize]), leaf_bin)
-        {
-            leaf = l;
+        let leaf_mask = u32::from(self.used_bins[top_bin as usize]) & (u32::MAX << leaf_bin);
+        let (top, leaf) = if leaf_mask != 0 {
+            (top_bin, leaf_mask.trailing_zeros())
         } else {
             // Nothing in our top bin at/above `leaf_bin`; jump to the
             // next occupied top bin, then pick its lowest leaf.
-            top = find_lowest_bit_set_after(self.used_bins_top, top_bin + 1)?;
-            leaf = u32::from(self.used_bins[top as usize]).trailing_zeros();
-        }
+            let next_top = find_lowest_bit_set_after(self.used_bins_top, top_bin + 1)?;
+            (
+                next_top,
+                u32::from(self.used_bins[next_top as usize]).trailing_zeros(),
+            )
+        };
 
         Some((top << TOP_BINS_INDEX_SHIFT) | leaf)
     }
@@ -899,7 +937,7 @@ impl Allocator {
         let head = self.bin_indices[bin as usize]?;
         let block = self.nodes[head.get() as usize];
         let rest = block.data_size() - size;
-        if rest == 0 || small_float::uint_to_float_round_down(rest) != bin {
+        if rest < small_float::float_to_uint(bin) {
             return None;
         }
         // carve_in_place without the part before `at`, which this case
@@ -1253,10 +1291,10 @@ impl Allocator {
     /// Free space and live allocations.
     #[must_use]
     pub fn stats(&self) -> Stats {
-        let largest_free = self.used_bins_top.last_set().map_or(0, |top| {
+        let largest_free = self.used_bins_top.checked_ilog2().map_or(0, |top| {
             // A set top bit means a non-empty leaf below it.
             let leaf = u32::from(self.used_bins[top as usize])
-                .last_set()
+                .checked_ilog2()
                 .unwrap_or(0);
             small_float::float_to_uint((top << TOP_BINS_INDEX_SHIFT) | leaf)
         });
@@ -1297,6 +1335,13 @@ impl Allocator {
         let additional =
             u32::try_from(additional >> self.quantum_shift).map_err(|_| AllocError::TooLarge)?;
         self.grow_quanta(additional)
+    }
+
+    /// Whether no allocations are live (including pending
+    /// [`Self::free_after`] handles).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.live_allocs == 0
     }
 
     /// Capacity in bytes: a multiple of the quantum.
@@ -1389,8 +1434,13 @@ struct Issued {
 
 /// Lowest set bit of `mask` at position `>= start_bit`, `start_bit <= 32`.
 #[inline]
-fn find_lowest_bit_set_after(mask: u32, start_bit: u32) -> Option<u32> {
-    (mask & !u32::low_ones(start_bit)).first_set()
+const fn find_lowest_bit_set_after(mask: u32, start_bit: u32) -> Option<u32> {
+    let masked = mask & u32::MAX.unbounded_shl(start_bit);
+    if masked == 0 {
+        None
+    } else {
+        Some(masked.trailing_zeros())
+    }
 }
 
 #[inline]

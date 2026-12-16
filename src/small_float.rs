@@ -41,26 +41,8 @@ pub(crate) const MANTISSA_MASK: u32 = MANTISSA_VALUE - 1;
 /// `size`: guaranteeing any block in that bin is large enough.
 #[inline]
 pub(crate) const fn uint_to_float_round_up(size: u32) -> u32 {
-    let mut exp = 0u32;
-
-    let mantissa = if size < MANTISSA_VALUE {
-        size
-    } else {
-        let leading_zeros = size.leading_zeros();
-        let highest_set_bit = 31 - leading_zeros;
-        let mantissa_start_bit = highest_set_bit - MANTISSA_BITS;
-        exp = mantissa_start_bit + 1;
-        let mut m = (size >> mantissa_start_bit) & MANTISSA_MASK;
-        let low_bits_mask = (1 << mantissa_start_bit) - 1;
-        if (size & low_bits_mask) != 0 {
-            m += 1;
-        }
-        m
-    };
-
-    // `+` rather than `|` lets the mantissa carry into the exponent
-    // when rounding an all-ones mantissa up to the next exponent: matches the float semantics.
-    (exp << MANTISSA_BITS) + mantissa
+    let (bin, inexact) = uint_to_float_round_down_inexact(size);
+    bin + if inexact { 1 } else { 0 }
 }
 
 /// Round a size *down* to a bin index.
@@ -72,20 +54,8 @@ pub(crate) const fn uint_to_float_round_up(size: u32) -> u32 {
 /// `round_down(alloc_size)` bin (probable fit, verify block size).
 #[inline]
 pub(crate) const fn uint_to_float_round_down(size: u32) -> u32 {
-    let mut exp = 0u32;
-    let mantissa;
-
-    if size < MANTISSA_VALUE {
-        mantissa = size;
-    } else {
-        let leading_zeros = size.leading_zeros();
-        let highest_set_bit = 31 - leading_zeros;
-        let mantissa_start_bit = highest_set_bit - MANTISSA_BITS;
-        exp = mantissa_start_bit + 1;
-        mantissa = (size >> mantissa_start_bit) & MANTISSA_MASK;
-    }
-
-    (exp << MANTISSA_BITS) | mantissa
+    let shift = (31 - MANTISSA_BITS).saturating_sub(size.leading_zeros());
+    (shift << MANTISSA_BITS) + (size >> shift)
 }
 
 /// [`uint_to_float_round_down`] plus whether `size` lies strictly
@@ -96,15 +66,17 @@ pub(crate) const fn uint_to_float_round_down(size: u32) -> u32 {
 /// Equivalently `round_up(s) = round_down(s - 1) + 1`.
 #[inline]
 pub(crate) const fn uint_to_float_round_down_inexact(size: u32) -> (u32, bool) {
-    if size < MANTISSA_VALUE {
-        return (size, false);
-    }
-    let highest_set_bit = size.ilog2();
-    let mantissa_start_bit = highest_set_bit - MANTISSA_BITS;
-    let exp = mantissa_start_bit + 1;
-    let mantissa = (size >> mantissa_start_bit) & MANTISSA_MASK;
-    let inexact = size & ((1 << mantissa_start_bit) - 1) != 0;
-    ((exp << MANTISSA_BITS) | mantissa, inexact)
+    let shift = (31 - MANTISSA_BITS).saturating_sub(size.leading_zeros());
+    let bin = (shift << MANTISSA_BITS) + (size >> shift);
+    let inexact = size.trailing_zeros() < shift;
+    (bin, inexact)
+}
+
+/// Whether `a` and `b` map to the same round-down bin, with a single `lzcnt`.
+#[inline]
+pub(crate) const fn same_bin(a: u32, b: u32) -> bool {
+    let shift = (31 - MANTISSA_BITS).saturating_sub(a.leading_zeros());
+    (a >> shift) == (b >> shift)
 }
 
 /// Inverse of [`uint_to_float_round_down`]. Given a bin index, return
@@ -208,5 +180,29 @@ mod tests {
         assert_eq!(uint_to_float_round_up(69), 50);
         // The largest u32 size reaches code 463 of 512.
         assert_eq!(uint_to_float_round_down(u32::MAX), 463);
+    }
+
+    #[test]
+    fn same_bin_matches_round_down() {
+        let max_bin = uint_to_float_round_down(u32::MAX);
+        for bin in 0..=max_bin {
+            let lo = float_to_uint(bin);
+            let hi = if bin < max_bin {
+                float_to_uint(bin + 1) - 1
+            } else {
+                u32::MAX
+            };
+            assert!(same_bin(lo, lo), "bin {bin} lo={lo}");
+            assert!(same_bin(lo, hi), "bin {bin} lo={lo} hi={hi}");
+            assert!(same_bin(hi, lo), "bin {bin} hi={hi} lo={lo}");
+            if lo > 0 {
+                assert!(!same_bin(lo, lo - 1), "bin {bin} lo={lo}");
+                assert!(!same_bin(lo - 1, lo), "bin {bin} lo={lo}");
+            }
+            if hi < u32::MAX {
+                assert!(!same_bin(hi, hi + 1), "bin {bin} hi={hi}");
+                assert!(!same_bin(lo, hi + 1), "bin {bin} lo={lo} hi={hi}");
+            }
+        }
     }
 }
